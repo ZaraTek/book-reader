@@ -62,7 +62,14 @@ body {
   transition: background-color .2s, color .2s;
 }
 
-button { font: inherit; color: inherit; }
+/* No double-tap or pinch zoom of the web page itself; app.js handles zooming. */
+body.reading { touch-action: pan-x pan-y; }
+
+button {
+  font: inherit;
+  color: inherit;
+  touch-action: manipulation; /* quick taps on A+ / A− shouldn't zoom the page */
+}
 
 /* ---------- Toolbar ---------- */
 

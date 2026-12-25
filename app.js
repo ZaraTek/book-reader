@@ -722,10 +722,24 @@ let measureTimer = 0;
 
 /** Lay a chunk out for real and return its height. */
 function chunkHeight(chunk) {
+  const was = chunk.style.contentVisibility;
   chunk.style.contentVisibility = 'visible';
   const h = chunk.offsetHeight;
-  chunk.style.contentVisibility = '';
+  chunk.style.contentVisibility = was;
   return h;
+}
+
+/** Give the chunks around an element their exact heights, so they don't shift once shown. */
+function measureAround(el) {
+  const chunk = el.closest('.chunk');
+  if (!chunk) return;
+  const near = [chunk];
+  for (let i = 0, prev = chunk, next = chunk; i < 2; i++) {
+    prev = prev?.previousElementSibling;
+    next = next?.nextElementSibling;
+    near.push(prev, next);
+  }
+  for (const c of near) if (c) c.style.containIntrinsicSize = chunkHeight(c) + 'px';
 }
 
 function estimateChunks() {
@@ -778,7 +792,10 @@ function textLayoutChanged() {
 /* ------------------------------------------------------------------ */
 
 let pageObserver = null;
-const rendered = new Map(); // page number → rendered scale
+const rendered = new Map(); // page number → width it was rendered at, in device pixels
+
+// iPads and iPhones show a blank canvas above about 16.7 million pixels.
+const MAX_CANVAS_PIXELS = 16e6;
 
 async function buildPages(token) {
   setStatus('Loading pages…');
@@ -811,15 +828,17 @@ async function buildPages(token) {
 }
 
 async function renderPage(n, div) {
-  const scale = Math.min(window.devicePixelRatio || 1, 2) * settings.pageZoom;
-  if (rendered.get(n) === scale) return;
-  rendered.set(n, scale);
+  // clientWidth already includes the page zoom.
+  const width = Math.round((div.clientWidth || innerWidth) * Math.min(window.devicePixelRatio || 1, 2));
+  if (rendered.get(n) === width) return;
+  rendered.set(n, width);
 
   const page = await pdf.getPage(n);
   const base = page.getViewport({ scale: 1 });
   div.style.aspectRatio = `${base.width} / ${base.height}`;
-  const cssWidth = div.clientWidth || window.innerWidth;
-  const viewport = page.getViewport({ scale: (cssWidth / base.width) * scale });
+  const viewport = page.getViewport({
+    scale: Math.min(width / base.width, Math.sqrt(MAX_CANVAS_PIXELS / (base.width * base.height))),
+  });
 
   const canvas = document.createElement('canvas');
   canvas.width = Math.floor(viewport.width);
@@ -827,7 +846,7 @@ async function renderPage(n, div) {
   try {
     await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
   } catch { return; }
-  if (rendered.get(n) !== scale) return; // superseded by a newer render
+  if (rendered.get(n) !== width) return; // superseded by a newer render
 
   // Clickable areas on top of the page image for the PDF's own links.
   const [vx1, vy1, vx2, vy2] = page.view;
@@ -841,12 +860,20 @@ async function renderPage(n, div) {
     a.style.height = ((link.rect[3] - link.rect[1]) / h) * 100 + '%';
     return a;
   });
-  if (rendered.get(n) !== scale) return;
+  if (rendered.get(n) !== width) return;
+  freeCanvas(div);
   div.replaceChildren(canvas, ...overlays);
+}
+
+/** Release a page image's memory now; Safari is slow to do it by itself. */
+function freeCanvas(div) {
+  const canvas = div.querySelector('canvas');
+  if (canvas) canvas.width = canvas.height = 0;
 }
 
 function unrenderPage(n, div) {
   rendered.delete(n);
+  freeCanvas(div);
   div.replaceChildren();
 }
 
@@ -854,6 +881,7 @@ let rerenderTimer = 0;
 function rerenderVisiblePages() {
   clearTimeout(rerenderTimer);
   rerenderTimer = setTimeout(() => {
+    if (pinch) return; // redrawn when the pinch ends
     for (const div of els.pages.querySelectorAll('.page')) {
       const r = div.getBoundingClientRect();
       if (r.bottom > -innerHeight && r.top < innerHeight * 2) renderPage(+div.dataset.page, div);
@@ -867,25 +895,40 @@ function rerenderVisiblePages() {
 
 const topOffset = () => els.toolbar.getBoundingClientRect().bottom;
 
-/** The element at the top of the screen, and how far its top sits from the toolbar. */
+/** The paragraph or page at a point on screen, looking underneath the toolbar and panels. */
+function blockAt(x, y) {
+  const selector = settings.mode === 'text' ? '#reader [data-i]' : '#pages .page';
+  for (const hit of document.elementsFromPoint(x, y)) {
+    const el = hit.closest(selector);
+    if (el) return el;
+  }
+  return null;
+}
+
+/** The element at the top of the screen, and how far through it the reading line is. */
 function anchorPoint() {
   const container = settings.mode === 'text' ? els.reader : els.pages;
   const x = Math.min(container.getBoundingClientRect().left + container.clientWidth / 2, innerWidth - 1);
-  let el = null, y = 0;
+  const y = Math.max(topOffset(), 0) + 4;
+  let el = null;
   // Probe a little further down if the top of the screen is padding or margin.
-  for (const dy of [4, 24, 48, 96]) {
-    y = Math.max(topOffset(), 0) + dy;
-    el = document.elementFromPoint(x, y)?.closest(settings.mode === 'text' ? '#reader [data-i]' : '.page');
+  for (const dy of [0, 20, 44, 92]) {
+    el = blockAt(x, y + dy);
     if (el) break;
   }
   if (!el) return null;
+  // Measured from the line scrollToAnchor uses, so saving and restoring never drifts.
   const r = el.getBoundingClientRect();
   return { el, frac: r.height ? (y - r.top) / r.height : 0 };
 }
 
 let programmaticScrollUntil = 0;
 
+let lastAnchor = null; // where the reader was before the latest layout change
+
 function scrollToAnchor({ el, frac }) {
+  lastAnchor = { el, frac };
+  measureAround(el);
   programmaticScrollUntil = performance.now() + 250;
   const r = el.getBoundingClientRect();
   window.scrollTo(window.scrollX, window.scrollY + r.top + r.height * frac - (Math.max(topOffset(), 0) + 4));
@@ -1093,14 +1136,51 @@ function restorePages(pos) {
 
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
-function setZoom(value) {
-  const anchor = anchorPoint();
-  if (settings.mode === 'text') settings.fontSize = clamp(value, FONT_MIN, FONT_MAX);
-  else settings.pageZoom = clamp(value, ZOOM_MIN, ZOOM_MAX);
+/** The spot in the book under a point on screen, so zooming can keep it there. */
+function focusAt(x, y) {
+  const el = blockAt(x, y);
+  if (!el) return null;
+  const r = el.getBoundingClientRect();
+  return { el, x, y, fx: (x - r.left) / r.width, fy: (y - r.top) / r.height };
+}
+
+function scrollToFocus({ el, x, y, fx, fy }) {
+  measureAround(el);
+  programmaticScrollUntil = performance.now() + 250;
+  const r = el.getBoundingClientRect();
+  if (settings.mode === 'pages') els.pages.scrollLeft += r.left + r.width * fx - x;
+  window.scrollBy(0, r.top + r.height * fy - y);
+}
+
+// Repeated zoom steps (tapping A+, dragging the slider) keep aiming at the same spot
+// instead of picking a new one each time, which would let the text creep.
+let zoomHold = null; // { anchor, y: scroll position after the last step }
+
+/** Change the zoom, keeping `focus` (default: the top line) in place on screen. */
+function setZoom(value, focus = null) {
+  const pages = settings.mode === 'pages';
+  let anchor = null;
+  if (!focus) {
+    const held = zoomHold && zoomHold.anchor.el.isConnected && zoomHold.mode === settings.mode &&
+      Math.abs(window.scrollY - zoomHold.y) < 2;
+    anchor = held ? zoomHold.anchor : anchorPoint();
+  }
+  const p = els.pages;
+  const centre = pages && p.scrollWidth ? (p.scrollLeft + p.clientWidth / 2) / p.scrollWidth : 0.5;
+
+  if (pages) settings.pageZoom = clamp(value, ZOOM_MIN, ZOOM_MAX);
+  else settings.fontSize = clamp(value, FONT_MIN, FONT_MAX);
   applyTypography();
-  if (settings.mode === 'text') textLayoutChanged();
-  if (anchor) scrollToAnchor(anchor);
-  if (settings.mode === 'pages') rerenderVisiblePages();
+  if (!pages && !pinch) textLayoutChanged(); // during a pinch this waits until the end
+
+  if (focus) {
+    scrollToFocus(focus);
+  } else {
+    if (pages) p.scrollLeft = centre * p.scrollWidth - p.clientWidth / 2;
+    if (anchor) scrollToAnchor(anchor);
+  }
+  zoomHold = anchor && { anchor, y: window.scrollY, mode: settings.mode };
+  if (pages) rerenderVisiblePages();
   syncSheet();
   saveSettingsSoon();
 }
@@ -1122,45 +1202,109 @@ function saveSettingsSoon() {
 
 // Pinch-to-zoom: two-finger gestures change the text size (or page zoom)
 // instead of zooming the whole web page.
-let pinch = null;
+const PINCH_SLOP = 0.05; // ignore the small wobble of two resting fingers
+let pinch = null; // { zoom, ratio, base, x, y, focus }
 let pinchFrame = 0;
-const touchDist = (t) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+let pinchEnded = 0;
+let touching = false;
 
-document.addEventListener('touchstart', (e) => {
-  if (e.touches.length === 2 && pdf && !e.target.closest('.sheet')) {
-    pinch = { start: touchDist(e.touches), zoom: currentZoom() };
-    e.preventDefault();
+function startPinch(x, y) {
+  cancelAnimationFrame(pinchFrame);
+  pinchFrame = 0;
+  pinch = { zoom: currentZoom(), ratio: 1, base: 0, x, y, focus: focusAt(x, y) };
+}
+
+function movePinch(ratio, x, y) {
+  // Zooming starts from where the fingers left the dead zone, so it doesn't jump.
+  if (!pinch.base) {
+    if (Math.abs(ratio - 1) < PINCH_SLOP) return;
+    pinch.base = ratio;
   }
-}, { passive: false });
+  Object.assign(pinch, { ratio: ratio / pinch.base, x, y });
+  pinchFrame ||= requestAnimationFrame(applyPinch);
+}
+
+function applyPinch() {
+  pinchFrame = 0;
+  if (!pinch) return;
+  let zoom = pinch.zoom * pinch.ratio;
+  if (settings.mode === 'text') {
+    // Rewrap only at whole sizes, and not back and forth on the edge between two.
+    zoom = clamp(zoom, FONT_MIN, FONT_MAX);
+    if (Math.abs(zoom - settings.fontSize) < 0.65) return;
+    zoom = Math.round(zoom);
+  }
+  setZoom(zoom, pinch.focus && { ...pinch.focus, x: pinch.x, y: pinch.y });
+}
+
+function endPinch() {
+  if (!pinch) return;
+  if (pinchFrame) {
+    cancelAnimationFrame(pinchFrame);
+    applyPinch();
+  }
+  const { focus, base } = pinch;
+  pinch = null;
+  pinchEnded = performance.now();
+  if (!base) return;
+  if (settings.mode === 'text') {
+    // Correct the offscreen heights without moving what's on screen.
+    const before = focus?.el.getBoundingClientRect().top;
+    textLayoutChanged();
+    if (focus) {
+      measureAround(focus.el);
+      programmaticScrollUntil = performance.now() + 250;
+      window.scrollBy(0, focus.el.getBoundingClientRect().top - before);
+    }
+  } else {
+    rerenderVisiblePages();
+  }
+}
+
+const touchDist = (t) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+const touchMid = (t) => [(t[0].clientX + t[1].clientX) / 2, (t[0].clientY + t[1].clientY) / 2];
+let touchStartDist = 1;
+
+function touchesChanged(e) {
+  touching = e.touches.length > 0;
+  endPinch();
+  if (e.touches.length < 2 || !pdf || e.target.closest?.('.sheet')) return;
+  if (e.type === 'touchstart' && e.cancelable) e.preventDefault();
+  touchStartDist = touchDist(e.touches) || 1;
+  startPinch(...touchMid(e.touches));
+}
+document.addEventListener('touchstart', touchesChanged, { passive: false });
+document.addEventListener('touchend', touchesChanged);
+// Sent instead of touchend when iPadOS takes over, e.g. for an app-switching gesture.
+document.addEventListener('touchcancel', touchesChanged);
 
 document.addEventListener('touchmove', (e) => {
-  if (!pinch || e.touches.length !== 2) return;
-  e.preventDefault();
-  const ratio = touchDist(e.touches) / pinch.start;
-  cancelAnimationFrame(pinchFrame);
-  pinchFrame = requestAnimationFrame(() => setZoom(pinch ? pinch.zoom * ratio : currentZoom()));
+  // A finger on the screen may be about to scroll; treat it like scrolling.
+  lastUserScroll = performance.now();
+  if (!pinch || e.touches.length < 2) return;
+  if (e.cancelable) e.preventDefault();
+  movePinch(touchDist(e.touches) / touchStartDist, ...touchMid(e.touches));
 }, { passive: false });
 
-// A finger on the screen may be about to scroll; treat it like scrolling.
-document.addEventListener('touchmove', () => { lastUserScroll = performance.now(); }, { passive: true });
-
-document.addEventListener('touchend', (e) => {
-  if (pinch && e.touches.length < 2) {
-    pinch = null;
-    if (settings.mode === 'text') setZoom(Math.round(settings.fontSize));
-  }
+// Safari has its own pinch events. Block them so the page itself doesn't zoom. With no
+// fingers on the screen they come from a trackpad, which sends no touch events.
+document.addEventListener('gesturestart', (e) => {
+  if (!pdf) return;
+  e.preventDefault();
+  if (!touching && !e.target.closest?.('.sheet')) startPinch(e.clientX, e.clientY);
 });
-
-// iOS Safari fires its own gesture events for pinch; block them so the page doesn't zoom.
-for (const type of ['gesturestart', 'gesturechange']) {
-  document.addEventListener(type, (e) => { if (pdf) e.preventDefault(); });
-}
+document.addEventListener('gesturechange', (e) => {
+  if (!pdf) return;
+  e.preventDefault();
+  if (!touching && pinch) movePinch(e.scale, e.clientX, e.clientY);
+});
+document.addEventListener('gestureend', () => { if (!touching) endPinch(); });
 
 // Ctrl/Cmd + wheel (and trackpad pinch on desktop) also zooms the text.
 window.addEventListener('wheel', (e) => {
   if (!e.ctrlKey || !pdf) return;
   e.preventDefault();
-  setZoom(currentZoom() * Math.exp(-e.deltaY * 0.01));
+  setZoom(currentZoom() * Math.exp(-e.deltaY * 0.01), focusAt(e.clientX, e.clientY));
 }, { passive: false });
 
 /* ------------------------------------------------------------------ */
@@ -1256,6 +1400,7 @@ function updateProgress() {
 function updatePageIndicator() {
   const a = pdf && anchorPoint();
   if (!a) return;
+  if (innerWidth === lastWidth) lastAnchor = a;
   els.pageIndicator.hidden = false;
   els.pageIndicator.textContent = `Page ${a.el.dataset.page} of ${numPages}`;
   els.pageIndicator.classList.add('show');
@@ -1281,6 +1426,7 @@ window.addEventListener('scroll', () => {
 
 // Tap the middle of the screen to bring the toolbar back.
 document.addEventListener('click', (e) => {
+  if (performance.now() - pinchEnded < 400) return; // lifting fingers after a pinch isn't a tap
   if (e.target.closest('#reader, #pages') && !e.target.closest('a')) els.toolbar.classList.toggle('hidden');
 });
 
@@ -1291,7 +1437,8 @@ window.addEventListener('resize', () => {
     // Width changes rewrap the text (e.g. rotating the phone); height changes are just
     // the browser's address bar showing or hiding.
     lastWidth = innerWidth;
-    const anchor = anchorPoint();
+    // The text has already rewrapped, so use the place noted before that.
+    const anchor = lastAnchor?.el.getClientRects().length ? lastAnchor : anchorPoint();
     textLayoutChanged();
     if (anchor) scrollToAnchor(anchor);
   }
