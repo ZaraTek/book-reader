@@ -1,4 +1,5 @@
 import * as pdfjsLib from 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/pdf.min.mjs';
+import { createSync } from './sync.js';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc =
   'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/pdf.worker.min.mjs';
@@ -38,6 +39,13 @@ const els = {
   gotoInput: $('#goto-input'),
   gotoTotal: $('#goto-total'),
   backBtn: $('#back-btn'),
+  syncStatus: $('#sync-status'),
+  syncBtn: $('#sync-btn'),
+  syncForm: $('#sync-form'),
+  syncEmail: $('#sync-email'),
+  syncPassword: $('#sync-password'),
+  syncSubmit: $('#sync-submit'),
+  syncError: $('#sync-error'),
 };
 
 /* ------------------------------------------------------------------ */
@@ -64,7 +72,21 @@ function saveJSON(key, value) {
 }
 
 const settings = { ...defaults, ...loadJSON('br.settings', {}) };
-const saveSettings = () => saveJSON('br.settings', settings);
+
+// Settings that follow you between devices. Size and view stay per device, because
+// what suits a phone doesn't suit an iPad.
+const SYNCED_SETTINGS = ['theme', 'font', 'lineHeight'];
+const syncedSettings = () => Object.fromEntries(SYNCED_SETTINGS.map((k) => [k, settings[k]]));
+let lastSynced = JSON.stringify(syncedSettings());
+
+function saveSettings() {
+  saveJSON('br.settings', settings);
+  const current = JSON.stringify(syncedSettings());
+  if (current === lastSynced) return;
+  lastSynced = current;
+  saveJSON('br.settingsAt', Date.now());
+  sync.soon();
+}
 
 const THEME_COLORS = { light: '#faf8f3', sepia: '#f4ecd8', dark: '#121212' };
 
@@ -212,13 +234,14 @@ async function renderLibrary() {
     done.addEventListener('click', async () => {
       const complete = !book.complete;
       try {
-        await library.update(book.id, { complete });
+        await library.update(book.id, { complete, completeAt: Date.now() });
       } catch (err) {
         console.warn(err);
         flash('Couldn’t save that change');
         return;
       }
       book.complete = complete;
+      sync.soon();
       showState();
     });
 
@@ -363,8 +386,14 @@ async function openBook(book, data) {
   els.title.textContent = book.title;
   document.title = book.title;
   setStatus('Opening…');
+  moved = false;
 
   try {
+    // Pick up where another device left off, without holding the book up if that's slow.
+    if (sync.signedIn()) {
+      await Promise.race([sync.now(), new Promise((r) => setTimeout(r, 2500))]);
+      if (token !== loadToken) return;
+    }
     const doc = await pdfjsLib.getDocument({ data }).promise;
     if (token !== loadToken) { doc.destroy(); return; }
     pdf = doc;
@@ -934,22 +963,29 @@ function scrollToAnchor({ el, frac }) {
   window.scrollTo(window.scrollX, window.scrollY + r.top + r.height * frac - (Math.max(topOffset(), 0) + 4));
 }
 
+// Whether you've moved since the position was last saved. Restoring a position or
+// changing the text size also scrolls, but mustn't count as newer reading.
+let moved = false;
+
 function savePosition() {
-  if (!pdf || !docKey) return;
+  if (!pdf || !docKey || !moved) return;
   const a = anchorPoint();
   if (!a) return;
-  const pos = loadJSON(docKey, {});
+  moved = false;
+  // Only the view you're reading in: a leftover spot from the other one would be out of date.
+  const pos = { page: +a.el.dataset.page };
   if (settings.mode === 'text') pos.text = { i: +a.el.dataset.i, frac: a.frac };
-  else pos.pages = { page: +a.el.dataset.page, frac: a.frac };
-  pos.page = +a.el.dataset.page;
+  else pos.pages = { page: pos.page, frac: a.frac };
   saveJSON(docKey, pos);
 
   const max = document.documentElement.scrollHeight - innerHeight;
   library.update(bookId, {
     page: pos.page,
     progress: max > 0 ? clamp(window.scrollY / max, 0, 1) : 0,
+    position: pos,
+    positionAt: Date.now(),
     lastOpened: Date.now(),
-  }).catch(() => {});
+  }).then(sync.soon, () => {});
 }
 
 /* ------------------------------------------------------------------ */
@@ -1040,6 +1076,7 @@ async function followDest(dest, title) {
 function jumpWithBack(anchor) {
   backAnchor = anchorPoint() || { scrollY: window.scrollY };
   jumpTo(anchor);
+  moved = true;
   els.toolbar.classList.remove('hidden');
   els.backBtn.hidden = false;
   clearTimeout(backTimer);
@@ -1057,6 +1094,7 @@ document.addEventListener('click', (e) => {
 els.backBtn.addEventListener('click', () => {
   if (backAnchor?.el?.isConnected) jumpTo(backAnchor);
   else if (backAnchor) window.scrollTo(0, backAnchor.scrollY);
+  moved = true;
   backAnchor = null;
   els.backBtn.hidden = true;
 });
@@ -1116,7 +1154,9 @@ function restoreText(pos) {
   if (pos.text) {
     el = els.reader.querySelector(`[data-i="${pos.text.i}"]`);
     frac = pos.text.frac;
-  } else if (pos.page) {
+  }
+  if (!el && pos.page) {
+    frac = 0;
     el = els.reader.querySelector(`[data-page="${pos.page}"]`);
   }
   if (el) jumpTo({ el, frac });
@@ -1247,6 +1287,7 @@ function endPinch() {
   pinch = null;
   pinchEnded = performance.now();
   if (!base) return;
+  moved = true;
   if (settings.mode === 'text') {
     // Correct the offscreen heights without moving what's on screen.
     const before = focus?.el.getBoundingClientRect().top;
@@ -1412,6 +1453,7 @@ window.addEventListener('scroll', () => {
   const y = window.scrollY;
   if (pdf && !pinch && performance.now() > programmaticScrollUntil) {
     lastUserScroll = performance.now();
+    moved = true;
     if (y > lastY + 8 && y > 120) els.toolbar.classList.add('hidden');
     else if (y < lastY - 8) els.toolbar.classList.remove('hidden');
   }
@@ -1444,7 +1486,11 @@ window.addEventListener('resize', () => {
   }
   updateProgress();
 });
-document.addEventListener('visibilitychange', () => { if (document.hidden) savePosition(); });
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) savePosition();
+  sync.now();
+});
+window.addEventListener('online', () => sync.now());
 
 function flash(text) {
   els.pageIndicator.hidden = false;
@@ -1454,4 +1500,107 @@ function flash(text) {
   indicatorTimer = setTimeout(() => els.pageIndicator.classList.remove('show'), 3500);
 }
 
+/* ------------------------------------------------------------------ */
+/* Sync between devices (see sync.js)                                  */
+/* ------------------------------------------------------------------ */
+
+const sync = createSync({
+  books: () => library.list(),
+
+  async applyBook(id, { position, ...changes }) {
+    const open = pdf && id === bookId;
+    if (changes.positionAt) {
+      if (open && moved) { // you're reading here right now, which is newer still
+        for (const key of ['page', 'progress', 'positionAt']) delete changes[key];
+      } else {
+        changes.position = position;
+        saveJSON(`br.pos:${id}`, position || { page: changes.page });
+      }
+    }
+    await library.update(id, changes);
+    if (open && changes.position && (textBuilt || pagesBuilt)) goToSyncedPosition(position);
+    if (!pdf) renderLibrary();
+  },
+
+  settings: () => ({ values: syncedSettings(), at: loadJSON('br.settingsAt', 0) }),
+
+  applySettings(values, at) {
+    const anchor = pdf && anchorPoint();
+    for (const key of SYNCED_SETTINGS) if (key in values) settings[key] = values[key];
+    lastSynced = JSON.stringify(syncedSettings());
+    saveJSON('br.settings', settings);
+    saveJSON('br.settingsAt', at);
+    applyTheme();
+    applyFont();
+    applyTypography();
+    syncSheet();
+    textLayoutChanged();
+    if (anchor) scrollToAnchor(anchor);
+  },
+}, showSyncStatus);
+
+/** The open book was read further on another device: go there, and offer a way back. */
+function goToSyncedPosition(pos) {
+  const text = settings.mode === 'text';
+  const spot = text ? pos.text : pos.pages;
+  const el = spot && (text
+    ? els.reader.querySelector(`[data-i="${spot.i}"]`)
+    : els.pages.querySelector(`.page[data-page="${spot.page}"]`));
+  const anchor = el ? { el, frac: spot.frac } : pageAnchor(pos.page);
+  if (!anchor) return;
+  jumpWithBack(anchor);
+  moved = false; // this came from the other device, so it isn't newer than it
+  flash('Moved to where you left off on another device');
+}
+
+function showSyncStatus({ email, state }) {
+  const signedOut = state === 'out';
+  els.syncStatus.textContent = {
+    out: 'Off',
+    syncing: `Syncing… ${email}`,
+    ok: `On · ${email}`,
+    error: 'Couldn’t sync, will retry',
+  }[state];
+  els.syncBtn.textContent = signedOut ? 'Sign in' : 'Sign out';
+  if (!signedOut) els.syncForm.hidden = true;
+}
+
+els.syncBtn.addEventListener('click', () => {
+  if (sync.signedIn()) {
+    if (confirm('Stop syncing on this device? Your books stay here.')) sync.signOut();
+    return;
+  }
+  els.syncError.textContent = '';
+  els.syncForm.hidden = !els.syncForm.hidden;
+  if (!els.syncForm.hidden) els.syncEmail.focus();
+});
+
+els.syncForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  els.syncError.textContent = '';
+  els.syncSubmit.disabled = true;
+  try {
+    await sync.signIn(els.syncEmail.value.trim(), els.syncPassword.value);
+    els.syncPassword.value = '';
+  } catch (err) {
+    els.syncError.textContent = err.message || 'Couldn’t sign in';
+  }
+  els.syncSubmit.disabled = false;
+});
+
+/** Give books read before syncing existed the dates it compares. */
+async function addMissingDates() {
+  for (const book of await library.list()) {
+    const changes = {};
+    if (book.page && !book.positionAt) {
+      changes.positionAt = book.lastOpened;
+      changes.position = loadJSON(`br.pos:${book.id}`, { page: book.page });
+    }
+    if (book.complete && !book.completeAt) changes.completeAt = Date.now();
+    if (Object.keys(changes).length) await library.update(book.id, changes);
+  }
+}
+
+showSyncStatus({ state: sync.signedIn() ? 'syncing' : 'out', email: '' });
+addMissingDates().catch(() => {}).then(() => sync.now());
 renderLibrary();

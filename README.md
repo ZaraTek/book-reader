@@ -25,13 +25,17 @@ continuous scroll of text that reflows to fit your screen, with no page breaks.
 - **Library**: every PDF you open is saved in the browser on your device, so it's still there
   next time. The library shows how far you've read in each book, and tapping one reopens it
   where you left off. The books button in the toolbar goes back to the library; the trash icon
-  removes a book. Books aren't synced between devices or browsers. On iPhone, adding the reader
+  removes a book from that device. The PDFs themselves aren't synced between devices. On iPhone, adding the reader
   to your Home Screen keeps Safari from clearing saved books after a few weeks of not using it.
 - **Mark as complete**: tap the check icon next to a book in the library when you've finished
   it. Tap it again to unmark it; your reading position is kept either way.
+- **Sync (optional)**: sign in under Settings to keep your place, complete marks, theme, font and
+  spacing in step between devices. Open the same PDF once on each device. Text size and view stay
+  per device. Uses Supabase; the tables are in `supabase/reader_sync.sql`.
 - Remembers your settings and where you were in each book.
 - The toolbar hides while you scroll down. Tap the text to bring it back.
-- **Private**: the PDF is read on your device and never uploaded anywhere.
+- **Private**: the PDF is read on your device and never uploaded anywhere. If you turn on sync,
+  the file name, title and reading position of each book are stored in your account.
 
 ## Running it
 
@@ -50,4 +54,5 @@ On a phone you can use *Add to Home Screen* so it opens like an app.
 
 - `index.html`: page structure
 - `styles.css`: themes and layout
+- `sync.js`: optional sync between devices
 - `app.js`: PDF loading, text reflow, zoom, themes, reading position

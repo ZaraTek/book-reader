@@ -516,6 +516,55 @@ body:not(.reading) #zoom-out { display: none; }
   min-width: 0;
   accent-color: var(--accent);
 }
+#sheet {
+  max-height: 88vh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+#sync-status {
+  flex: 1;
+  min-width: 0;
+  font-size: 14px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#sync-btn, #sync-submit {
+  min-height: 40px;
+  padding: 0 16px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+#sync-submit {
+  width: 100%;
+  border: 0;
+  background: var(--accent);
+  color: var(--surface);
+}
+#sync-submit:disabled { opacity: .6; }
+#sync-form input {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  margin-top: 10px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--fg);
+  font: inherit;
+  font-size: 16px; /* 16px+ stops iOS from zooming the page on focus */
+}
+#sync-error {
+  min-height: 1.4em;
+  margin: 8px 0;
+  color: #d64545;
+  font-size: 14px;
+}
 body.mode-pages #sheet .text-only { display: none; }
 
 .segmented {
