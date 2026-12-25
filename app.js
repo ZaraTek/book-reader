@@ -197,15 +197,41 @@ async function renderLibrary() {
     title.textContent = book.title;
     const meta = document.createElement('div');
     meta.className = 'book-meta';
-    const pct = Math.round((book.progress || 0) * 100);
-    meta.textContent = book.page && book.numPages
-      ? `Page ${book.page} of ${book.numPages} · ${pct}%`
-      : 'Not started';
     const bar = document.createElement('div');
     bar.className = 'book-bar';
-    bar.append(Object.assign(document.createElement('span'), { style: `width: ${pct}%` }));
+    const fill = document.createElement('span');
+    bar.append(fill);
     open.append(title, meta, bar);
     open.addEventListener('click', () => openFromLibrary(book.id));
+
+    const done = document.createElement('button');
+    done.className = 'icon-btn book-done';
+    done.title = 'Mark as complete';
+    done.setAttribute('aria-label', `Mark ${book.title} as complete`);
+    done.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8 12.5l2.8 2.8L16 9.5"/></svg>';
+    done.addEventListener('click', async () => {
+      const complete = !book.complete;
+      try {
+        await library.update(book.id, { complete });
+      } catch (err) {
+        console.warn(err);
+        flash('Couldn’t save that change');
+        return;
+      }
+      book.complete = complete;
+      showState();
+    });
+
+    // The reading position is kept when a book is complete, so unmarking brings it back.
+    const showState = () => {
+      const pct = Math.round((book.progress || 0) * 100);
+      if (book.complete) meta.textContent = 'Complete';
+      else if (book.page && book.numPages) meta.textContent = `Page ${book.page} of ${book.numPages} · ${pct}%`;
+      else meta.textContent = 'Not started';
+      fill.style.width = `${book.complete ? 100 : pct}%`;
+      done.setAttribute('aria-pressed', String(!!book.complete));
+    };
+    showState();
 
     const del = document.createElement('button');
     del.className = 'icon-btn book-delete';
@@ -217,7 +243,7 @@ async function renderLibrary() {
       renderLibrary();
     });
 
-    li.append(open, del);
+    li.append(open, done, del);
     return li;
   }));
 }

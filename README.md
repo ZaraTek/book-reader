@@ -27,6 +27,8 @@ continuous scroll of text that reflows to fit your screen, with no page breaks.
   where you left off. The books button in the toolbar goes back to the library; the trash icon
   removes a book. Books aren't synced between devices or browsers. On iPhone, adding the reader
   to your Home Screen keeps Safari from clearing saved books after a few weeks of not using it.
+- **Mark as complete**: tap the check icon next to a book in the library when you've finished
+  it. Tap it again to unmark it; your reading position is kept either way.
 - Remembers your settings and where you were in each book.
 - The toolbar hides while you scroll down. Tap the text to bring it back.
 - **Private**: the PDF is read on your device and never uploaded anywhere.

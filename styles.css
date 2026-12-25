@@ -256,6 +256,10 @@ body:not(.reading) #zoom-out { display: none; }
   height: 100%;
   background: var(--accent);
 }
+.book-done { color: var(--muted); }
+.book-done[aria-pressed="true"] { color: var(--accent); }
+.book-done[aria-pressed="true"] circle { fill: var(--accent); }
+.book-done[aria-pressed="true"] path { stroke: var(--surface); stroke-width: 2.2; }
 .book-delete { margin-right: 6px; color: var(--muted); }
 #library .hint { margin-top: 12px; }
 
