@@ -101,6 +101,9 @@ button {
   text-overflow: ellipsis;
 }
 
+#logo { flex: none; margin-left: 4px; }
+body.reading #logo { display: none; } /* leave room for the book title */
+
 .icon-btn {
   flex: none;
   width: 44px;

@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Book Reader">
+  <!-- cover -->
+  <path fill="#2f6fd6" d="M256 142C206 106 134 94 50 100a26 26 0 0 0-24 26v262a26 26 0 0 0 28 26c78-5 146 4 202 40 56-36 124-45 202-40a26 26 0 0 0 28-26V126a26 26 0 0 0-24-26c-84-6-156 6-206 42z"/>
+  <!-- pages -->
+  <g stroke="#2f6fd6" stroke-width="10" stroke-linejoin="round">
+  <path fill="#fffdf7" d="M256 124C212 88 148 72 78 74a14 14 0 0 0-14 14v270a14 14 0 0 0 14 14c70-1 132 10 178 44z"/>
+  <path fill="#f1e9d8" d="M256 124c44-36 108-52 178-50a14 14 0 0 1 14 14v270a14 14 0 0 1-14 14c-70-1-132 10-178 44z"/>
+  </g>
+  <!-- lines of text -->
+  <g fill="none" stroke="#2f6fd6" stroke-opacity=".5" stroke-width="16" stroke-linecap="round">
+    <path d="M104 142c40 1 76 10 110 28M104 206c40 1 76 10 110 28M104 270c40 1 76 10 110 28"/>
+    <path d="M298 298c34-18 70-27 110-28"/>
+  </g>
+  <!-- bookmark -->
+  <path fill="#f2a33a" d="M344 86c20-5 40-7 60-8v148l-30-24-30 34z"/>
+</svg>
